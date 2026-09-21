@@ -10,12 +10,12 @@ use JsonException;
  */
 class TwitterApi
 {
-	public const AUTH_TYPE_BASIC = 1;
-	public const AUTH_TYPE_BEARER = 2;
-	public const AUTH_TYPE_OAUTH = 3;
+	public const int AUTH_TYPE_BASIC = 1;
+	public const int AUTH_TYPE_BEARER = 2;
+	public const int AUTH_TYPE_OAUTH = 3;
 
-	private const TWITTER_API_URL_PRIMARY = 'https://api.twitter.com/';
-	private const TWITTER_API_URL_UPLOAD = 'https://upload.twitter.com/';
+	private const string TWITTER_API_URL_PRIMARY = 'https://api.twitter.com/';
+	private const string TWITTER_API_URL_UPLOAD = 'https://upload.twitter.com/';
 
 	private string $application_key;
 	private string $application_secret;
@@ -87,7 +87,7 @@ class TwitterApi
 	 * @return mixed|object
 	 * @throws JsonException
 	 */
-	public function request(string $type, string $request, array $args = [], ?string $body = null, bool $multipart = false, array $headers = [])
+	public function request(string $type, string $request, array $args = [], ?string $body = null, bool $multipart = false, array $headers = []): mixed
 	{
 		$request = trim($request, ' /');
 		$this->args = (is_array($args)) ? $args : [$args];
@@ -96,8 +96,8 @@ class TwitterApi
 			$type = 'POST';
 		}
 
-		$oauth_request = (strpos($request, 'oauth/') === 0);
-		$upload_request = (($type === 'POST') && (strpos($request, 'media/') !== false));
+		$oauth_request = (str_starts_with($request, 'oauth/'));
+		$upload_request = (($type === 'POST') && (str_contains($request, 'media/')));
 
 		$domain = ($upload_request) ? self::TWITTER_API_URL_UPLOAD : self::TWITTER_API_URL_PRIMARY;
 		$full_url = $base_url = $domain . $request;
@@ -169,8 +169,6 @@ class TwitterApi
 				'http_status' => curl_getinfo($c, CURLINFO_HTTP_CODE),
 			];
 		}
-
-		curl_close($c);
 
 		return $return;
 	}
