@@ -119,9 +119,9 @@ class TwitterApi
 			$headers[] = $this->build_oauth_header();
 			$headers[] = 'Expect:';
 		} elseif ($this->auth_type === self::AUTH_TYPE_BEARER) {
-			$headers[] = ['Authorization: Bearer ' . $this->bearer_token];
+			$headers[] = 'Authorization: Bearer ' . $this->bearer_token;
 		} else {
-			$headers[] = ['Authorization: Basic ' . base64_encode($this->application_key . ':' . $this->application_secret)];
+			$headers[] = 'Authorization: Basic ' . base64_encode($this->application_key . ':' . $this->application_secret);
 		}
 
 		$c = curl_init();
