@@ -21,6 +21,10 @@
     "ext-curl": "*",
     "ext-json": "*"
   },
+  "require-dev": {
+    "phpunit/phpunit": "^12.5",
+    "roave/security-advisories": "dev-latest"
+  },
   "autoload": {
     "psr-4": {
       "cjrasmussen\\TwitterApi\\": "src/"

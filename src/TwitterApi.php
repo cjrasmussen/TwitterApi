@@ -187,14 +187,7 @@ class TwitterApi
 				throw new RuntimeException('Twitter OAuth request failed (HTTP ' . $http_status . ')');
 			}
 
-			$return = $this->parseOauthRequestResponse($data);
-
-			if (empty($return->oauth_token) || !is_string($return->oauth_token) ||
-				empty($return->oauth_token_secret) || !is_string($return->oauth_token_secret)) {
-				throw new RuntimeException('Twitter returned an invalid OAuth token response.');
-			}
-
-			return $return;
+			return $this->parseOauthTokenResponse($data);
 		}
 
 		if ($data) {
@@ -308,6 +301,25 @@ class TwitterApi
 		$return = [];
 		parse_str($response, $return);
 		return (object)$return;
+	}
+
+	/**
+	 * Parse and validate a response from an OAuth token endpoint
+	 *
+	 * @param string $response
+	 * @return object
+	 * @throws RuntimeException
+	 */
+	private function parseOauthTokenResponse(string $response): object
+	{
+		$return = $this->parseOauthRequestResponse($response);
+
+		if (empty($return->oauth_token) || !is_string($return->oauth_token) ||
+			empty($return->oauth_token_secret) || !is_string($return->oauth_token_secret)) {
+			throw new RuntimeException('Twitter returned an invalid OAuth token response.');
+		}
+
+		return $return;
 	}
 
 	/**
