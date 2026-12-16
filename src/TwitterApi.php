@@ -4,6 +4,7 @@ namespace cjrasmussen\TwitterApi;
 
 use Exception;
 use JsonException;
+use RuntimeException;
 
 /**
  * Class for interacting with the Twitter API
@@ -52,7 +53,7 @@ class TwitterApi
 			$this->user_secret = $secret;
 			$this->oauth = [
 				'oauth_consumer_key' => $this->application_key,
-				'oauth_nonce' => $this->generate_nonce(),
+				'oauth_nonce' => $this->generateNonce(),
 				'oauth_signature_method' => 'HMAC-SHA1',
 				'oauth_token' => $this->user_token,
 				'oauth_timestamp' => time(),
@@ -86,6 +87,7 @@ class TwitterApi
 	 * @param array $headers
 	 * @return mixed|object
 	 * @throws JsonException
+	 * @throws RuntimeException
 	 */
 	public function request(string $type, string $request, array $args = [], ?string $body = null, bool $multipart = false, array $headers = []): mixed
 	{
@@ -102,22 +104,31 @@ class TwitterApi
 		$domain = ($upload_request) ? self::TWITTER_API_URL_UPLOAD : self::TWITTER_API_URL_PRIMARY;
 		$full_url = $base_url = $domain . $request;
 
-		if ($oauth_request) {
-			// WE CAN'T HAVE USER DATA FOR THIS CALL, WILL NEED TO RE-AUTH
-			$this->user_token = $this->user_secret = null;
-			unset($this->oauth['oauth_token']);
-		}
-
 		if (($type === 'GET') && (count($this->args))) {
 			$full_url .= '?' . http_build_query($this->args);
 		}
 
 		if ($this->auth_type === self::AUTH_TYPE_OAUTH) {
-			$base_string = $this->build_oauth_base_string($type, $base_url, $multipart);
-			$signing_key = (rawurlencode($this->application_secret) . '&' . rawurlencode($this->user_secret));
+			$this->oauth['oauth_nonce'] = $this->generateNonce();
+			$this->oauth['oauth_timestamp'] = time();
+
+			$request_token = ($request === 'oauth/request_token');
+			if ($request_token) {
+				unset($this->oauth['oauth_token']);
+			}
+			unset($this->oauth['oauth_signature']);
+
+			$base_string = $this->buildOauthBaseString($type, $base_url, $multipart);
+			$token_secret = $request_token ? '' : ($this->user_secret ?? '');
+			$signing_key = (rawurlencode($this->application_secret) . '&' . rawurlencode($token_secret));
 			$this->oauth['oauth_signature'] = base64_encode(hash_hmac('sha1', $base_string, $signing_key, true));
-			$headers[] = $this->build_oauth_header();
+
+			$headers[] = $this->buildOauthHeader();
 			$headers[] = 'Expect:';
+
+			if ($request_token && $this->user_token !== null) {
+				$this->oauth['oauth_token'] = $this->user_token;
+			}
 		} elseif ($this->auth_type === self::AUTH_TYPE_BEARER) {
 			$headers[] = 'Authorization: Bearer ' . $this->bearer_token;
 		} else {
@@ -131,6 +142,11 @@ class TwitterApi
 		curl_setopt($c, CURLOPT_RETURNTRANSFER, 1);
 		curl_setopt($c, CURLOPT_SSL_VERIFYPEER, 1);
 		curl_setopt($c, CURLOPT_URL, $full_url);
+
+		if ($this->isOauthTokenEndpoint($request)) {
+			curl_setopt($c, CURLOPT_CONNECTTIMEOUT, 10);
+			curl_setopt($c, CURLOPT_TIMEOUT, 30);
+		}
 
 		switch ($type) {
 			case 'POST':
@@ -156,17 +172,41 @@ class TwitterApi
 		}
 
 		$data = curl_exec($c);
+		$http_status = curl_getinfo($c, CURLINFO_HTTP_CODE);
+
+		if ($this->isOauthTokenEndpoint($request)) {
+			if ($data === false) {
+				$curl_error = curl_error($c);
+				throw new RuntimeException(
+					'Twitter OAuth request failed due to a transport error: ' . $curl_error,
+					curl_errno($c)
+				);
+			}
+
+			if ($http_status !== 200) {
+				throw new RuntimeException('Twitter OAuth request failed (HTTP ' . $http_status . ')');
+			}
+
+			$return = $this->parseOauthRequestResponse($data);
+
+			if (empty($return->oauth_token) || !is_string($return->oauth_token) ||
+				empty($return->oauth_token_secret) || !is_string($return->oauth_token_secret)) {
+				throw new RuntimeException('Twitter returned an invalid OAuth token response.');
+			}
+
+			return $return;
+		}
 
 		if ($data) {
 			if ($oauth_request) {
-				$return = $this->parse_oauth_request_response($data);
+				$return = $this->parseOauthRequestResponse($data);
 			} else {
 				$return = json_decode($data, false, 512, JSON_THROW_ON_ERROR);
 			}
 		} else {
 			// THE TWITTER API HAS A COUPLE CALLS THAT DON'T RETURN ANYTHING, RELYING INSTEAD ON THE HTTP RESPONSE CODE
 			$return = (object)[
-				'http_status' => curl_getinfo($c, CURLINFO_HTTP_CODE),
+				'http_status' => $http_status,
 			];
 		}
 
@@ -179,7 +219,7 @@ class TwitterApi
 	 * @return string
 	 * @throws Exception
 	 */
-	private function generate_nonce(): string
+	private function generateNonce(): string
 	{
 		$letters = range('A', 'z');
 		$numbers = range(0, 9);
@@ -195,17 +235,17 @@ class TwitterApi
 	}
 
 	/**
-	 * Build an oAuth base string
+	 * Build an OAuth base string
 	 *
 	 * @param string $type
 	 * @param string $url
 	 * @param bool $multipart
 	 * @return string
 	 */
-	private function build_oauth_base_string(string $type, string $url, bool $multipart = false): string
+	private function buildOauthBaseString(string $type, string $url, bool $multipart = false): string
 	{
 		$query_string = parse_url($url, PHP_URL_QUERY);
-		parse_str($query_string, $query_string_args);
+		parse_str($query_string ?? '', $query_string_args);
 
 		if (count($query_string_args)) {
 			[$url,] = explode('?', $url);
@@ -218,25 +258,34 @@ class TwitterApi
 			$incoming = array_merge($this->oauth, $this->args, $query_string_args);
 		}
 
-		ksort($incoming);
-
 		$data = [];
+
 		foreach ($incoming AS $key => $val) {
 			if ((is_string($val)) || (is_int($val))) {
-				$data[] = rawurlencode($key) . '=' . rawurlencode($val);
+				$data[] = [rawurlencode($key), rawurlencode((string)$val)];
 			}
 		}
 
-		$parameter_string = implode('&', $data);
+		usort($data, static function (array $a, array $b): int {
+			return strcmp($a[0], $b[0]) ?: strcmp($a[1], $b[1]);
+		});
+
+		$pairs = [];
+		foreach ($data AS $pair) {
+			$pairs[] = $pair[0] . '=' . $pair[1];
+		}
+
+		$parameter_string = implode('&', $pairs);
+
 		return strtoupper($type) . '&' . rawurlencode($url) . '&' . rawurlencode($parameter_string);
 	}
 
 	/**
-	 * Build an oAuth header
+	 * Build an OAuth header
 	 *
 	 * @return string
 	 */
-	private function build_oauth_header(): string
+	private function buildOauthHeader(): string
 	{
 		ksort($this->oauth);
 
@@ -249,15 +298,26 @@ class TwitterApi
 	}
 
 	/**
-	 * Parse the response string from an oAuth request
+	 * Parse the response string from an OAuth request
 	 *
 	 * @param string $response
 	 * @return object
 	 */
-	private function parse_oauth_request_response(string $response): object
+	private function parseOauthRequestResponse(string $response): object
 	{
 		$return = [];
 		parse_str($response, $return);
 		return (object)$return;
+	}
+
+	/**
+	 * Determine if a request is hitting an OAuth endpoint
+	 *
+	 * @param string $request
+	 * @return bool
+	 */
+	private function isOauthTokenEndpoint(string $request): bool
+	{
+		return in_array($request, ['oauth/request_token', 'oauth/access_token'], true);
 	}
 }
